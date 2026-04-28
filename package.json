@@ -1,0 +1,8 @@
+{
+  "name": "exam-flow-local-runner",
+  "private": true,
+  "scripts": {
+    "local": "powershell -ExecutionPolicy Bypass -File ./run-local.ps1",
+    "stop-local": "powershell -ExecutionPolicy Bypass -File ./stop-local.ps1"
+  }
+}

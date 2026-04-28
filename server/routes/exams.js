@@ -1,10 +1,12 @@
 import express from 'express';
-import { body, validationResult } from 'express-validator';
+import validator from 'express-validator';
 import Exam from '../models/Exam.js';
 import Question from '../models/Question.js';
 import ExamResult from '../models/ExamResult.js';
 import Response from '../models/Response.js';
 import { protect, authorizeRole } from '../middleware/auth.js';
+
+const { body, validationResult } = validator;
 
 const router = express.Router();
 

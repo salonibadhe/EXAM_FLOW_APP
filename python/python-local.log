@@ -1,0 +1,2 @@
+DEBUG: Health check received from frontend
+INFO:     127.0.0.1:56071 - "GET /health HTTP/1.1" 200 OK

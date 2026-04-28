@@ -1,10 +1,12 @@
 import express from 'express';
-import { body, validationResult } from 'express-validator';
+import validator from 'express-validator';
 import User from '../models/User.js';
 import OTP from '../models/OTP.js';
 import generateToken from '../utils/generateToken.js';
 import { protect } from '../middleware/auth.js';
 import { generateOTP, sendOTP } from '../utils/otpService.js';
+
+const { body, validationResult } = validator;
 
 const router = express.Router();
 
