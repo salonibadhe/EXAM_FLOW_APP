@@ -124,6 +124,13 @@ router.get('/:id', protect, async (req, res) => {
     if (req.user.role === 'student') {
       const now = new Date();
       const { examStart, examEnd, examDate } = getExamWindow(exam);
+      const questionCount = await Question.countDocuments({ examId: exam._id });
+
+      if (questionCount === 0) {
+        return res.status(400).json({
+          message: 'This exam has no questions yet. Please contact your teacher.'
+        });
+      }
 
       if (now < examStart) {
         return res.status(400).json({
@@ -169,6 +176,13 @@ router.get('/code/:code', protect, authorizeRole('student'), async (req, res) =>
     // Check if exam is in the future
     const now = new Date();
     const { examStart, examEnd, examDate } = getExamWindow(exam);
+    const questionCount = await Question.countDocuments({ examId: exam._id });
+
+    if (questionCount === 0) {
+      return res.status(400).json({
+        message: 'This exam has no questions yet. Please contact your teacher.'
+      });
+    }
 
     if (now < examStart) {
       return res.status(400).json({

@@ -84,6 +84,10 @@ const TakeExam = () => {
   const [user, setUser] = useState<any>(null);
   const [exam, setExam] = useState<Exam | null>(null);
   const [questions, setQuestions] = useState<Question[]>([]);
+  const [examLoading, setExamLoading] = useState(true);
+  const [questionsLoading, setQuestionsLoading] = useState(true);
+  const [examLoadError, setExamLoadError] = useState<string | null>(null);
+  const [questionsLoadError, setQuestionsLoadError] = useState<string | null>(null);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [codeSubmissions, setCodeSubmissions] = useState<Record<string, string>>({});
   const [selectedLanguages, setSelectedLanguages] = useState<Record<string, string>>({});
@@ -111,6 +115,7 @@ const TakeExam = () => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const frameIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const pythonHealthIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [pythonServerUp, setPythonServerUp] = useState<boolean | null>(null); // null = checking
@@ -146,14 +151,18 @@ const TakeExam = () => {
     return () => {
       // Cleanup on unmount
       stopCamera();
+      if (pythonHealthIntervalRef.current) {
+        clearInterval(pythonHealthIntervalRef.current);
+        pythonHealthIntervalRef.current = null;
+      }
     };
   }, [examId]);
 
   // ─── Python Server Check ─────────────────────────────────────────────────
 
-  const checkPythonServer = async () => {
+  const checkPythonServer = useCallback(async () => {
     try {
-      const res = await fetch(`${PYTHON_SERVER}/health`, { signal: AbortSignal.timeout(3000) });
+      const res = await fetch(`${PYTHON_SERVER}/health`, { signal: AbortSignal.timeout(10000) });
       const data = await res.json();
       const isUp = data.status === 'ok';
       setPythonServerUp(isUp);
@@ -162,7 +171,30 @@ const TakeExam = () => {
       setPythonServerUp(false);
       pythonServerUpRef.current = false;
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    if (pythonServerUp !== false) {
+      if (pythonHealthIntervalRef.current) {
+        clearInterval(pythonHealthIntervalRef.current);
+        pythonHealthIntervalRef.current = null;
+      }
+      return;
+    }
+
+    if (!pythonHealthIntervalRef.current) {
+      pythonHealthIntervalRef.current = setInterval(() => {
+        checkPythonServer();
+      }, 10000);
+    }
+
+    return () => {
+      if (pythonHealthIntervalRef.current) {
+        clearInterval(pythonHealthIntervalRef.current);
+        pythonHealthIntervalRef.current = null;
+      }
+    };
+  }, [pythonServerUp, checkPythonServer]);
 
   // ─── Camera Setup ────────────────────────────────────────────────────────
 
@@ -176,6 +208,22 @@ const TakeExam = () => {
         },
         audio: false,
       });
+      const [videoTrack] = stream.getVideoTracks();
+      if (videoTrack) {
+        videoTrack.onmute = () => {
+          setCameraError('Camera feed was interrupted. Please reopen the camera.');
+          handleViolation('no_face', 'Camera feed was interrupted or covered.');
+        };
+        videoTrack.onended = () => {
+          setCameraActive(false);
+          setCameraError('Camera was turned off. Please re-enable it.');
+          handleViolation('no_face', 'Camera was turned off or became unavailable.');
+        };
+        videoTrack.onunmute = () => {
+          setCameraActive(true);
+          setCameraError(null);
+        };
+      }
       streamRef.current = stream;
       setCameraActive(true);
       setCameraError(null);
@@ -188,7 +236,19 @@ const TakeExam = () => {
   const stopCamera = () => {
     if (frameIntervalRef.current) clearInterval(frameIntervalRef.current);
     if (streamRef.current) {
-      streamRef.current.getTracks().forEach(t => t.stop());
+      streamRef.current.getTracks().forEach(t => {
+        if (t.kind === 'video') {
+          const videoTrack = t as MediaStreamTrack & {
+            onmute: ((this: MediaStreamTrack, ev: Event) => any) | null;
+            onunmute: ((this: MediaStreamTrack, ev: Event) => any) | null;
+            onended: ((this: MediaStreamTrack, ev: Event) => any) | null;
+          };
+          videoTrack.onmute = null;
+          videoTrack.onunmute = null;
+          videoTrack.onended = null;
+        }
+        t.stop();
+      });
       streamRef.current = null;
     }
   };
@@ -224,6 +284,8 @@ const TakeExam = () => {
       });
 
       if (!response.ok) {
+        setPythonServerUp(false);
+        pythonServerUpRef.current = false;
         console.error('Python server error:', await response.text());
         return;
       }
@@ -266,10 +328,12 @@ const TakeExam = () => {
         console.error('Python Analysis Error:', result.message);
       }
     } catch (err) {
+      setPythonServerUp(false);
+      pythonServerUpRef.current = false;
       console.error('Frame capture/network error:', err);
       // Silently ignore network timeout errors for frame analysis — exam should not break
     }
-  }, []);
+  }, [toast]);
 
   // Update the interval callback whenever camera Active changes
   useEffect(() => {
@@ -277,7 +341,13 @@ const TakeExam = () => {
       if (frameIntervalRef.current) clearInterval(frameIntervalRef.current);
       frameIntervalRef.current = setInterval(captureAndAnalyze, FRAME_INTERVAL_MS);
     }
-  }, [cameraActive]);
+    return () => {
+      if (frameIntervalRef.current) {
+        clearInterval(frameIntervalRef.current);
+        frameIntervalRef.current = null;
+      }
+    };
+  }, [cameraActive, captureAndAnalyze]);
 
   // ─── Proctoring: Tab Switching ───────────────────────────────────────────
 
@@ -377,6 +447,8 @@ const TakeExam = () => {
   };
 
   const fetchExam = async () => {
+    setExamLoading(true);
+    setExamLoadError(null);
     try {
       const data = await examAPI.getById(examId!);
       setExam(data);
@@ -387,12 +459,17 @@ const TakeExam = () => {
       } else {
         setTimeLeft(data.durationMinutes * 60);
       }
-    } catch {
-      navigate('/student/dashboard');
+    } catch (error: any) {
+      setExam(null);
+      setExamLoadError(error.response?.data?.message || 'Unable to load this exam right now.');
+    } finally {
+      setExamLoading(false);
     }
   };
 
   const fetchQuestions = async () => {
+    setQuestionsLoading(true);
+    setQuestionsLoadError(null);
     try {
       const data = await questionAPI.getByExamId(examId!);
       setQuestions(data);
@@ -406,8 +483,15 @@ const TakeExam = () => {
       });
       setCodeSubmissions(initialCode);
       setSelectedLanguages(initialLanguages);
+      if (data.length === 0) {
+        setQuestionsLoadError('This exam has no questions yet.');
+      }
     } catch (error) {
       console.error('Error fetching questions:', error);
+      setQuestions([]);
+      setQuestionsLoadError((error as any).response?.data?.message || 'Unable to load exam questions.');
+    } finally {
+      setQuestionsLoading(false);
     }
   };
 
@@ -517,10 +601,38 @@ const TakeExam = () => {
 
   // ─── Loading State ───────────────────────────────────────────────────────
 
-  if (!exam || questions.length === 0) {
+  if (examLoading || questionsLoading) {
     return (
       <div className="min-h-screen flex items-center justify-center">
         <div className="text-xl">Loading exam...</div>
+      </div>
+    );
+  }
+
+  if (examLoadError || questionsLoadError || !exam) {
+    return (
+      <div className="min-h-screen bg-background flex items-center justify-center p-6">
+        <Card className="w-full max-w-xl">
+          <CardHeader>
+            <CardTitle>Unable to Open Exam</CardTitle>
+            <CardDescription>
+              {examLoadError || questionsLoadError || 'This exam is unavailable right now.'}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex gap-3">
+            <Button onClick={() => navigate('/student/dashboard')} variant="outline">
+              Back to Dashboard
+            </Button>
+            <Button
+              onClick={() => {
+                fetchExam();
+                fetchQuestions();
+              }}
+            >
+              Retry
+            </Button>
+          </CardContent>
+        </Card>
       </div>
     );
   }
